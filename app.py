@@ -3,6 +3,7 @@
 月影の遺跡 — Streamlit turn-based adventure
 起動: streamlit run app.py
 必要: streamlit, pillow
+操作はon_clickコールバックで状態更新後に再描画する。
 """
 from __future__ import annotations
 
@@ -320,7 +321,7 @@ def render_map_png(game):
 
 # ---------------------------- UI ----------------------------
 st.title("🌙 月影の遺跡")
-st.caption("ターン制探索アドベンチャー · 5層の遺跡を踏破し、月光の結晶を集めよう · ver.1.2")
+st.caption("ターン制探索アドベンチャー · 5層の遺跡を踏破し、月光の結晶を集めよう · ver.1.3")
 
 if "game" not in st.session_state:
     start_game()
@@ -350,8 +351,7 @@ with st.sidebar:
         "- 結晶を全て集めると出口が開く\n"
         "- 全5層を突破するとクリア"
     )
-    if st.button("🔄 新しい冒険", use_container_width=True):
-        start_game()
+    st.button("🔄 新しい冒険", use_container_width=True, on_click=start_game)
 
 left, right = st.columns([1.2, 1])
 with left:
@@ -365,30 +365,23 @@ with right:
     st.write("移動したい方向を押してください。")
     _, up_col, _ = st.columns([1, 1, 1])
     with up_col:
-        if st.button("⬆️ 上", use_container_width=True, disabled=g["game_over"] or g["won"]):
-            try_move(0, -1)
+        st.button("⬆️ 上", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=try_move, args=(0, -1))
     c1, c2, c3 = st.columns(3)
     with c1:
-        if st.button("⬅️ 左", use_container_width=True, disabled=g["game_over"] or g["won"]):
-            try_move(-1, 0)
+        st.button("⬅️ 左", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=try_move, args=(-1, 0))
     with c2:
-        if st.button("⬇️ 下", use_container_width=True, disabled=g["game_over"] or g["won"]):
-            try_move(0, 1)
+        st.button("⬇️ 下", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=try_move, args=(0, 1))
     with c3:
-        if st.button("➡️ 右", use_container_width=True, disabled=g["game_over"] or g["won"]):
-            try_move(1, 0)
+        st.button("➡️ 右", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=try_move, args=(1, 0))
 
     st.divider()
     a1, a2, a3 = st.columns(3)
     with a1:
-        if st.button("⚔️ 攻撃", use_container_width=True, disabled=g["game_over"] or g["won"]):
-            attack()
+        st.button("⚔️ 攻撃", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=attack)
     with a2:
-        if st.button("🛡️ 防御", use_container_width=True, disabled=g["game_over"] or g["won"]):
-            guard()
+        st.button("🛡️ 防御", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=guard)
     with a3:
-        if st.button("🧪 回復", use_container_width=True, disabled=g["game_over"] or g["won"]):
-            use_potion()
+        st.button("🧪 回復", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=use_potion)
 
     st.divider()
     st.subheader("敵の状態")
@@ -401,12 +394,10 @@ with right:
     if g["won"]:
         st.success(f"🏆 完全制覇！ 最終スコア：{g['score']}")
         st.balloons()
-        if st.button("もう一度プレイ", type="primary"):
-            start_game()
+        st.button("もう一度プレイ", type="primary", on_click=start_game)
     elif g["game_over"]:
         st.error(f"冒険失敗…… スコア：{g['score']}")
-        if st.button("再挑戦", type="primary"):
-            start_game()
+        st.button("再挑戦", type="primary", on_click=start_game)
 
 st.divider()
 st.subheader("冒険ログ")
