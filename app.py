@@ -19,6 +19,12 @@ HEIGHT = 9
 STAGES = 5
 CRYSTALS_PER_STAGE = 3
 MAX_HP = 26
+STAGE_NAMES = ["忘れられた回廊", "蒼月の水路", "影の獣道", "星詠みの祭壇", "月蝕の深殿"]
+RELICS = {
+    "月守りの護符": {"description": "最大HPが4増加し、取得時にHPを4回復。", "kind": "vitality"},
+    "狩人の紋章": {"description": "通常攻撃と強攻撃のダメージが2増加。", "kind": "power"},
+    "星詠みの雫": {"description": "回復薬の回復量が5増加。", "kind": "healing"},
+}
 MAX_POTIONS = 3
 DIRECTIONS = {"↑": (0, -1), "↓": (0, 1), "←": (-1, 0), "→": (1, 0)}
 ENEMY_TYPES = {
@@ -122,6 +128,7 @@ def new_game():
         "score": 0, "turn": 0, "kills": 0, "collected": 0,
         "stage_data": make_stage(1), "log": ["遺跡に足を踏み入れた。結晶を集め、出口を目指そう。"],
         "game_over": False, "won": False, "guard": False,
+        "relics": [], "awaiting_relic": False, "next_stage": None,
     }
 
 
@@ -137,6 +144,26 @@ def player_pos():
 def start_game():
     st.session_state.game = new_game()
     st.session_state.game["player"] = (0, 0)
+
+
+def damage_bonus():
+    return 2 * st.session_state.game["relics"].count("狩人の紋章")
+
+
+def choose_relic(name):
+    g = st.session_state.game
+    if not g.get("awaiting_relic") or name not in RELICS:
+        return
+    g["relics"].append(name)
+    if name == "月守りの護符":
+        g["max_hp"] += 4
+        g["hp"] = min(g["max_hp"], g["hp"] + 4)
+    add_log(f"遺物「{name}」を手に入れた。{RELICS[name]['description']}")
+    g["stage"] = g["next_stage"]
+    g["stage_data"] = make_stage(g["stage"])
+    g["player"] = (0, 0)
+    g["awaiting_relic"] = False
+    g["next_stage"] = None
 
 
 def enemy_at(x, y):
@@ -187,7 +214,7 @@ def enemy_has_line_of_sight(enemy, player, walls):
 
 def enemies_turn():
     g = st.session_state.game
-    if g["game_over"] or g["won"]:
+    if g["game_over"] or g["won"] or g.get("awaiting_relic"):
         return
     player = tuple(g["player"])
     px, py = player
@@ -227,7 +254,7 @@ def finish_turn():
 
 def try_move(dx, dy):
     g = st.session_state.game
-    if g["game_over"] or g["won"]:
+    if g["game_over"] or g["won"] or g.get("awaiting_relic"):
         return
     x, y = g["player"]
     nx, ny = x + dx, y + dy
@@ -236,7 +263,7 @@ def try_move(dx, dy):
         return
     enemy = enemy_at(nx, ny)
     if enemy:
-        damage_enemy(enemy, 5 + (g["stage"] // 3))
+        damage_enemy(enemy, 5 + (g["stage"] // 3) + damage_bonus())
         finish_turn()
         return
     g["player"] = (nx, ny)
@@ -254,20 +281,20 @@ def try_move(dx, dy):
                 g["score"] += 100
                 add_log("最深部を制覇！ 月影の遺跡を踏破した！")
             else:
+                cleared = g["stage"]
                 g["score"] += 50
-                g["stage"] += 1
-                g["stage_data"] = make_stage(g["stage"])
-                g["player"] = (0, 0)
                 g["hp"] = min(g["max_hp"], g["hp"] + 5)
                 g["potions"] = min(MAX_POTIONS, g["potions"] + 1)
-                add_log(f"第{g['stage'] - 1}層を突破！ 次の層へ進む。HPが少し回復した。")
+                g["awaiting_relic"] = True
+                g["next_stage"] = cleared + 1
+                add_log(f"第{cleared}層を突破！ 遺物を選んで次の層へ進もう。")
                 return
     finish_turn()
 
 
 def attack():
     g = st.session_state.game
-    if g["game_over"] or g["won"]:
+    if g["game_over"] or g["won"] or g.get("awaiting_relic"):
         return
     x, y = g["player"]
     targets = [enemy_at(nx, ny) for nx, ny in neighbors(x, y)]
@@ -276,13 +303,13 @@ def attack():
         add_log("攻撃できる敵が隣にいない。")
         return
     target = min(targets, key=lambda e: e["hp"])
-    damage_enemy(target, 7 + g["stage"] // 3)
+    damage_enemy(target, 7 + g["stage"] // 3 + damage_bonus())
     finish_turn()
 
 
 def guard():
     g = st.session_state.game
-    if g["game_over"] or g["won"]:
+    if g["game_over"] or g["won"] or g.get("awaiting_relic"):
         return
     g["guard"] = True
     add_log("身構えた。次の敵の攻撃を軽減する。")
@@ -291,7 +318,7 @@ def guard():
 
 def use_potion():
     g = st.session_state.game
-    if g["game_over"] or g["won"]:
+    if g["game_over"] or g["won"] or g.get("awaiting_relic"):
         return
     if g["potions"] <= 0:
         add_log("回復薬を持っていない。")
@@ -300,7 +327,8 @@ def use_potion():
         add_log("HPはすでに最大だ。")
         return
     g["potions"] -= 1
-    heal = min(10, g["max_hp"] - g["hp"])
+    heal_amount = 10 + 5 * g["relics"].count("星詠みの雫")
+    heal = min(heal_amount, g["max_hp"] - g["hp"])
     g["hp"] += heal
     add_log(f"回復薬を使用。HPが{heal}回復した。")
     finish_turn()
@@ -395,13 +423,16 @@ if "player" not in g:
     g["player"] = (0, 0)
 
 st.title("🌙 月影の遺跡")
-st.caption("ターン制探索アドベンチャー · 5層の遺跡を踏破し、月光の結晶を集めよう · ver.1.5")
+st.caption("ターン制ローグライト・アドベンチャー · 結晶を集め、遺物を選びながら5層を踏破しよう · ver.1.6")
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("階層", f"{g['stage']} / {STAGES}")
 m2.metric("HP", f"{g['hp']} / {g['max_hp']}")
 m3.metric("回復薬", f"{g['potions']} / {MAX_POTIONS}")
 m4.metric("残り結晶", f"{len(g['stage_data']['crystals'])} / {CRYSTALS_PER_STAGE}")
 st.progress(g["hp"] / g["max_hp"], text=f"体力 {g['hp']} / {g['max_hp']}")
+st.markdown(f"**現在地：第{g['stage']}層「{STAGE_NAMES[g['stage'] - 1]}」**")
+if g["relics"]:
+    st.caption("所持遺物：" + " ・ ".join(g["relics"]))
 
 with st.sidebar:
     st.header("冒険者情報")
@@ -417,7 +448,8 @@ with st.sidebar:
         "- **回復**：回復薬を1個使い、HPを最大10回復（敵も行動）\n"
         "- **結晶**：3個すべて集めると出口が開く\n"
         "- **階層突破**：次の階層へ進むとHPが5回復し、回復薬を1個補充\n"
-        "- 全5層を突破するとクリア。壁越しに敵の遠距離攻撃は届かない"
+        "- 全5層を突破するとクリア。壁越しに敵の遠距離攻撃は届かない\n"
+        "- **遺物**：各階層突破時に3種類から1つ選び、冒険中ずっと効果が続く"
     )
     st.button("🔄 新しい冒険", use_container_width=True, on_click=start_game)
 
@@ -429,9 +461,21 @@ with left:
     st.caption("🧑‍🚀 冒険者　💎 結晶　🚪 出口　🧱 壁　敵の体力は赤いバーで表示")
 
 with right:
+    if g.get("awaiting_relic"):
+        st.subheader("✨ 遺物を選択")
+        st.write("遺跡の奥で古代の遺物を発見した。次の階層へ進む前に、1つ選ぼう。")
+        for relic_name, relic in RELICS.items():
+            owned = g["relics"].count(relic_name)
+            st.button(
+                f"◇ {relic_name}" + (f"（所持 {owned}）" if owned else ""),
+                key=f"relic_{relic_name}", use_container_width=True,
+                help=relic["description"], on_click=choose_relic, args=(relic_name,)
+            )
+            st.caption(relic["description"])
+        st.info("遺物を選ぶまで敵は行動せず、ターンも進みません。")
     st.subheader("行動")
     st.caption("行動を選ぶと敵も行動し、ターンが進みます。")
-    active = not (g["game_over"] or g["won"])
+    active = not (g["game_over"] or g["won"] or g.get("awaiting_relic"))
     with st.container(key="direction_controls"):
         d1, d2, d3, d4 = st.columns(4, gap="small")
         for col, label, delta in [
@@ -468,4 +512,4 @@ elif g["game_over"]:
 with st.expander("冒険ログ", expanded=False):
     for entry in reversed(g["log"]):
         st.write("• " + entry)
-st.caption("月影の遺跡 · シングルプレイ / ランダム生成マップ / 5層キャンペーン · ver.1.5")
+st.caption("月影の遺跡 · シングルプレイ / ランダム生成マップ / 遺物収集型5層キャンペーン · ver.1.6")
