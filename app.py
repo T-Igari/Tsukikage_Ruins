@@ -172,6 +172,19 @@ def enemy_next_step(enemy, player, occupied, walls):
     return None
 
 
+def enemy_has_line_of_sight(enemy, player, walls):
+    """Ranged attacks travel in straight corridors and cannot pass through walls."""
+    ex, ey = enemy["x"], enemy["y"]
+    px, py = player
+    if ex != px and ey != py:
+        return False
+    if ex == px:
+        step = 1 if py > ey else -1
+        return all((ex, y) not in walls for y in range(ey + step, py, step))
+    step = 1 if px > ex else -1
+    return all((x, ey) not in walls for x in range(ex + step, px, step))
+
+
 def enemies_turn():
     g = st.session_state.game
     if g["game_over"] or g["won"]:
@@ -183,7 +196,12 @@ def enemies_turn():
             continue
         dx, dy = px - e["x"], py - e["y"]
         distance = abs(dx) + abs(dy)
-        if distance <= e["range"] and (dx == 0 or dy == 0 or e["range"] > 1):
+        can_attack = (
+            distance <= e["range"]
+            and (dx == 0 or dy == 0)
+            and enemy_has_line_of_sight(e, player, g["stage_data"]["walls"])
+        )
+        if can_attack:
             damage = e["atk"]
             if g["guard"]:
                 damage = max(1, (damage + 1) // 2)
@@ -377,7 +395,7 @@ if "player" not in g:
     g["player"] = (0, 0)
 
 st.title("🌙 月影の遺跡")
-st.caption("ターン制探索アドベンチャー · 5層の遺跡を踏破し、月光の結晶を集めよう · ver.1.4")
+st.caption("ターン制探索アドベンチャー · 5層の遺跡を踏破し、月光の結晶を集めよう · ver.1.5")
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("階層", f"{g['stage']} / {STAGES}")
 m2.metric("HP", f"{g['hp']} / {g['max_hp']}")
@@ -393,13 +411,13 @@ with st.sidebar:
     st.divider()
     st.subheader("ルール")
     st.markdown(
-        "- 移動：隣のマスへ進む\n"
-        "- 敵のいるマスへ進むと通常攻撃\n"
-        "- **攻撃**：隣接する敵に強攻撃\n"
-        "- **防御**：このターンの敵攻撃を軽減\n"
-        "- **回復**：回復薬でHPを10回復\n"
-        "- 結晶を全て集めると出口が開く\n"
-        "- 全5層を突破するとクリア"
+        "- 移動：隣のマスへ進む。敵のいるマスへ進むと通常攻撃\n"
+        "- **攻撃**：隣接する敵1体に強攻撃（HPが少ない敵を優先）\n"
+        "- **防御**：このターンに受ける敵の攻撃を半減\n"
+        "- **回復**：回復薬を1個使い、HPを最大10回復（敵も行動）\n"
+        "- **結晶**：3個すべて集めると出口が開く\n"
+        "- **階層突破**：次の階層へ進むとHPが5回復し、回復薬を1個補充\n"
+        "- 全5層を突破するとクリア。壁越しに敵の遠距離攻撃は届かない"
     )
     st.button("🔄 新しい冒険", use_container_width=True, on_click=start_game)
 
@@ -431,7 +449,7 @@ with right:
         st.button("🛡️ 防御", use_container_width=True, disabled=not active, on_click=guard)
     with a3:
         st.button("🧪 回復", use_container_width=True, disabled=not active, on_click=use_potion)
-    with st.expander(f"敵の状態（{len(data['enemies'])}体）", expanded=True):
+    with st.expander(f"敵の状態（{len(data['enemies'])}体）", expanded=False):
         if data["enemies"]:
             for e in data["enemies"]:
                 st.write(f"{e['glyph']} **{e['kind']}**　HP {e['hp']}/{e['max_hp']}")
@@ -447,7 +465,7 @@ elif g["game_over"]:
     st.error(f"冒険失敗…… スコア：{g['score']}")
     st.button("再挑戦", type="primary", on_click=start_game)
 
-with st.expander("冒険ログ", expanded=True):
+with st.expander("冒険ログ", expanded=False):
     for entry in reversed(g["log"]):
         st.write("• " + entry)
-st.caption("月影の遺跡 · シングルプレイ / ランダム生成マップ / 5層キャンペーン")
+st.caption("月影の遺跡 · シングルプレイ / ランダム生成マップ / 5層キャンペーン · ver.1.5")
