@@ -18,7 +18,7 @@ WIDTH = 9
 HEIGHT = 9
 STAGES = 5
 CRYSTALS_PER_STAGE = 3
-MAX_HP = 24
+MAX_HP = 26
 MAX_POTIONS = 3
 DIRECTIONS = {"↑": (0, -1), "↓": (0, 1), "←": (-1, 0), "→": (1, 0)}
 ENEMY_TYPES = {
@@ -27,7 +27,6 @@ ENEMY_TYPES = {
     "魔導球": {"hp": 4, "atk": 2, "range": 3, "glyph": "🔮", "score": 22},
 }
 
-st.set_page_config(page_title="月影の遺跡", page_icon="🌙", layout="wide")
 
 
 # ---------------------------- Utilities ----------------------------
@@ -57,25 +56,46 @@ def connected_path(walls, start, goal):
 
 
 def make_stage(stage_num):
-    """Generate a random board and ensure all objectives are reachable."""
+    """Generate a fully connected board with a safe starting area."""
     rng = random.Random(random.randrange(1, 10**9))
     start, exit_pos = (0, 0), (WIDTH - 1, HEIGHT - 1)
     all_cells = [(x, y) for y in range(HEIGHT) for x in range(WIDTH)]
     reserved = {start, exit_pos}
-    # Keep a guaranteed corridor, then add random walls.
     corridor = {(x, 0) for x in range(WIDTH)} | {(WIDTH - 1, y) for y in range(HEIGHT)}
     candidates = [p for p in all_cells if p not in reserved and p not in corridor]
-    wall_count = min(13 + stage_num * 2, len(candidates) // 2)
-    walls = set(rng.sample(candidates, wall_count))
-    while not connected_path(walls, start, exit_pos):
-        walls.remove(rng.choice(tuple(walls)))
+    wall_count = min(12 + stage_num * 2, len(candidates) // 2)
+
+    def all_open_cells_connected(wall_set):
+        open_cells = set(all_cells) - wall_set
+        q, seen = deque([start]), {start}
+        while q:
+            for nxt in neighbors(*q.popleft()):
+                if nxt in open_cells and nxt not in seen:
+                    seen.add(nxt)
+                    q.append(nxt)
+        return seen == open_cells
+
+    walls = set()
+    for _ in range(120):
+        candidate = set(rng.sample(candidates, wall_count))
+        if all_open_cells_connected(candidate):
+            walls = candidate
+            break
+    if not walls:
+        walls = set(rng.sample(candidates, wall_count))
+        while not all_open_cells_connected(walls) and walls:
+            walls.remove(rng.choice(tuple(walls)))
 
     available = [p for p in all_cells if p not in walls and p not in reserved]
     rng.shuffle(available)
     crystals = set(available[:CRYSTALS_PER_STAGE])
     available = [p for p in available if p not in crystals]
+    safe_spawn = [p for p in available if abs(p[0]) + abs(p[1]) >= 3]
+    if len(safe_spawn) >= 2 + stage_num:
+        available = safe_spawn
+    rng.shuffle(available)
 
-    enemy_count = min(3 + stage_num, 9)
+    enemy_count = min(2 + stage_num, 7)
     enemies = []
     for i in range(enemy_count):
         if not available:
@@ -83,14 +103,14 @@ def make_stage(stage_num):
         pos = available.pop()
         kind = rng.choices(
             ["スライム", "影狼", "魔導球"],
-            weights=[max(6 - stage_num, 1), 3 + stage_num, 1 + stage_num],
+            weights=[max(8 - stage_num, 3), 2 + stage_num, max(1, stage_num)],
         )[0]
         data = ENEMY_TYPES[kind]
+        enemy_hp = data["hp"] + stage_num // 2
+        enemy_atk = data["atk"] + (stage_num - 1) // 3
         enemies.append({
             "id": i, "kind": kind, "x": pos[0], "y": pos[1],
-            "hp": data["hp"] + max(0, stage_num - 1),
-            "max_hp": data["hp"] + max(0, stage_num - 1),
-            "atk": data["atk"] + (stage_num - 1) // 2,
+            "hp": enemy_hp, "max_hp": enemy_hp, "atk": enemy_atk,
             "range": data["range"], "glyph": data["glyph"], "score": data["score"],
         })
     return {"walls": walls, "crystals": crystals, "exit": exit_pos, "enemies": enemies}
@@ -136,32 +156,44 @@ def damage_enemy(enemy, damage):
         st.session_state.game["stage_data"]["enemies"].remove(enemy)
 
 
+def enemy_next_step(enemy, player, occupied, walls):
+    """Return the first step on a shortest walkable path toward the player."""
+    origin = (enemy["x"], enemy["y"])
+    queue, seen = deque([(origin, None)]), {origin}
+    while queue:
+        pos, first_step = queue.popleft()
+        if pos == player:
+            return first_step
+        for nxt in neighbors(*pos):
+            if nxt in seen or nxt in walls or (nxt in occupied and nxt != player):
+                continue
+            seen.add(nxt)
+            queue.append((nxt, nxt if first_step is None else first_step))
+    return None
+
+
 def enemies_turn():
     g = st.session_state.game
     if g["game_over"] or g["won"]:
         return
-    px, py = g["player"]
-    enemies = list(g["stage_data"]["enemies"])
-    for e in enemies:
+    player = tuple(g["player"])
+    px, py = player
+    for e in list(g["stage_data"]["enemies"]):
         if e not in g["stage_data"]["enemies"]:
             continue
         dx, dy = px - e["x"], py - e["y"]
         distance = abs(dx) + abs(dy)
-        if distance <= e["range"] and (dx == 0 or dy == 0 or e["range"] == 1):
+        if distance <= e["range"] and (dx == 0 or dy == 0 or e["range"] > 1):
             damage = e["atk"]
             if g["guard"]:
                 damage = max(1, (damage + 1) // 2)
             g["hp"] -= damage
             add_log(f"{e['kind']}の攻撃！ {damage}ダメージを受けた。")
-        elif distance <= 7:
-            # Move one step toward the player; avoid walls and occupied cells.
-            occupied = {(other["x"], other["y"]) for other in g["stage_data"]["enemies"] if other["id"] != e["id"]}
-            options = []
-            for nx, ny in neighbors(e["x"], e["y"]):
-                if (nx, ny) not in g["stage_data"]["walls"] and (nx, ny) not in occupied and (nx, ny) != (px, py):
-                    options.append((abs(px - nx) + abs(py - ny), nx, ny))
-            if options:
-                _, e["x"], e["y"] = min(options)
+        elif distance <= 12:
+            occupied = {(o["x"], o["y"]) for o in g["stage_data"]["enemies"] if o["id"] != e["id"]}
+            step = enemy_next_step(e, player, occupied, g["stage_data"]["walls"])
+            if step:
+                e["x"], e["y"] = step
     g["guard"] = False
     if g["hp"] <= 0:
         g["hp"] = 0
@@ -186,7 +218,7 @@ def try_move(dx, dy):
         return
     enemy = enemy_at(nx, ny)
     if enemy:
-        damage_enemy(enemy, 4 + (g["stage"] // 2))
+        damage_enemy(enemy, 5 + (g["stage"] // 3))
         finish_turn()
         return
     g["player"] = (nx, ny)
@@ -226,7 +258,7 @@ def attack():
         add_log("攻撃できる敵が隣にいない。")
         return
     target = min(targets, key=lambda e: e["hp"])
-    damage_enemy(target, 6 + g["stage"] // 2)
+    damage_enemy(target, 7 + g["stage"] // 3)
     finish_turn()
 
 
@@ -250,7 +282,7 @@ def use_potion():
         add_log("HPはすでに最大だ。")
         return
     g["potions"] -= 1
-    heal = min(8, g["max_hp"] - g["hp"])
+    heal = min(10, g["max_hp"] - g["hp"])
     g["hp"] += heal
     add_log(f"回復薬を使用。HPが{heal}回復した。")
     finish_turn()
@@ -320,88 +352,102 @@ def render_map_png(game):
 
 
 # ---------------------------- UI ----------------------------
-st.title("🌙 月影の遺跡")
-st.caption("ターン制探索アドベンチャー · 5層の遺跡を踏破し、月光の結晶を集めよう · ver.1.3")
+st.set_page_config(page_title="月影の遺跡", page_icon="🌙", layout="wide")
+st.markdown("""
+<style>
+.block-container {padding-top: 1.5rem; padding-bottom: 2.5rem; max-width: 1440px;}
+div[data-testid="stMetric"] {background: rgba(120,135,165,.08); padding: .65rem .8rem; border-radius: .8rem;}
+div[data-testid="stButton"] button {min-height: 2.8rem; border-radius: .7rem; font-weight: 600;}
+div[data-testid="stImage"] img {border-radius: 14px;}
+@media (max-width: 640px) {
+ .block-container {padding-left: .8rem; padding-right: .8rem; padding-top: .8rem;}
+ div[data-testid="stMetric"] {padding: .45rem .55rem;}
+ div[data-testid="stButton"] button {min-height: 2.65rem; padding: .35rem .25rem;}
+ h1 {font-size: 1.8rem !important;} h2 {font-size: 1.35rem !important;}
+ .st-key-direction_controls [data-testid="stHorizontalBlock"] {flex-wrap: nowrap !important; gap: .3rem !important;}
+ .st-key-direction_controls [data-testid="column"] {min-width: 0 !important; flex: 1 1 0 !important;}
+}
+</style>
+""", unsafe_allow_html=True)
 
 if "game" not in st.session_state:
     start_game()
-
 g = st.session_state.game
 if "player" not in g:
     g["player"] = (0, 0)
 
+st.title("🌙 月影の遺跡")
+st.caption("ターン制探索アドベンチャー · 5層の遺跡を踏破し、月光の結晶を集めよう · ver.1.4")
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("階層", f"{g['stage']} / {STAGES}")
+m2.metric("HP", f"{g['hp']} / {g['max_hp']}")
+m3.metric("回復薬", f"{g['potions']} / {MAX_POTIONS}")
+m4.metric("残り結晶", f"{len(g['stage_data']['crystals'])} / {CRYSTALS_PER_STAGE}")
+st.progress(g["hp"] / g["max_hp"], text=f"体力 {g['hp']} / {g['max_hp']}")
+
 with st.sidebar:
     st.header("冒険者情報")
-    st.metric("階層", f"{g['stage']} / {STAGES}")
     st.metric("スコア", g["score"])
     st.metric("撃破数", g["kills"])
     st.metric("ターン", g["turn"])
-    hp_ratio = g["hp"] / g["max_hp"]
-    st.progress(hp_ratio, text=f"HP {g['hp']} / {g['max_hp']}")
-    st.write(f"🧪 回復薬：{g['potions']} / {MAX_POTIONS}")
-    st.write(f"💎 残り結晶：{len(g['stage_data']['crystals'])}")
     st.divider()
     st.subheader("ルール")
     st.markdown(
         "- 移動：隣のマスへ進む\n"
-        "- 敵のいるマスへ進むと攻撃\n"
+        "- 敵のいるマスへ進むと通常攻撃\n"
         "- **攻撃**：隣接する敵に強攻撃\n"
-        "- **防御**：次の敵攻撃を軽減\n"
-        "- **回復**：回復薬でHPを回復\n"
+        "- **防御**：このターンの敵攻撃を軽減\n"
+        "- **回復**：回復薬でHPを10回復\n"
         "- 結晶を全て集めると出口が開く\n"
         "- 全5層を突破するとクリア"
     )
     st.button("🔄 新しい冒険", use_container_width=True, on_click=start_game)
 
-left, right = st.columns([1.2, 1])
+left, right = st.columns([1.15, 1], gap="large")
 with left:
     st.subheader("遺跡マップ")
     data = g["stage_data"]
     st.image(render_map_png(g), use_container_width=True)
-    st.caption("プレイヤー：冒険者　結晶：水色　出口：扉（結晶回収前は宝箱）　壁：石壁　敵：各種PNGスプライト")
+    st.caption("🧑‍🚀 冒険者　💎 結晶　🚪 出口　🧱 壁　敵の体力は赤いバーで表示")
 
 with right:
     st.subheader("行動")
-    st.write("移動したい方向を押してください。")
-    _, up_col, _ = st.columns([1, 1, 1])
-    with up_col:
-        st.button("⬆️ 上", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=try_move, args=(0, -1))
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        st.button("⬅️ 左", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=try_move, args=(-1, 0))
-    with c2:
-        st.button("⬇️ 下", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=try_move, args=(0, 1))
-    with c3:
-        st.button("➡️ 右", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=try_move, args=(1, 0))
-
+    st.caption("行動を選ぶと敵も行動し、ターンが進みます。")
+    active = not (g["game_over"] or g["won"])
+    with st.container(key="direction_controls"):
+        d1, d2, d3, d4 = st.columns(4, gap="small")
+        for col, label, delta in [
+            (d1, "⬆️", (0, -1)), (d2, "⬅️", (-1, 0)),
+            (d3, "⬇️", (0, 1)), (d4, "➡️", (1, 0))
+        ]:
+            with col:
+                st.button(label, key=f"move_{label}", use_container_width=True,
+                          disabled=not active, on_click=try_move, args=delta)
     st.divider()
-    a1, a2, a3 = st.columns(3)
+    a1, a2, a3 = st.columns(3, gap="small")
     with a1:
-        st.button("⚔️ 攻撃", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=attack)
+        st.button("⚔️ 攻撃", use_container_width=True, disabled=not active, on_click=attack)
     with a2:
-        st.button("🛡️ 防御", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=guard)
+        st.button("🛡️ 防御", use_container_width=True, disabled=not active, on_click=guard)
     with a3:
-        st.button("🧪 回復", use_container_width=True, disabled=g["game_over"] or g["won"], on_click=use_potion)
+        st.button("🧪 回復", use_container_width=True, disabled=not active, on_click=use_potion)
+    with st.expander(f"敵の状態（{len(data['enemies'])}体）", expanded=True):
+        if data["enemies"]:
+            for e in data["enemies"]:
+                st.write(f"{e['glyph']} **{e['kind']}**　HP {e['hp']}/{e['max_hp']}")
+                st.progress(e["hp"] / e["max_hp"])
+        else:
+            st.success("この階層の敵は全滅した！")
 
-    st.divider()
-    st.subheader("敵の状態")
-    if data["enemies"]:
-        for e in data["enemies"]:
-            st.write(f"{e['glyph']} **{e['kind']}**　HP {e['hp']}/{e['max_hp']}")
-    else:
-        st.success("この階層の敵は全滅した！")
+if g["won"]:
+    st.success(f"🏆 完全制覇！ 最終スコア：{g['score']}")
+    st.balloons()
+    st.button("もう一度プレイ", type="primary", on_click=start_game)
+elif g["game_over"]:
+    st.error(f"冒険失敗…… スコア：{g['score']}")
+    st.button("再挑戦", type="primary", on_click=start_game)
 
-    if g["won"]:
-        st.success(f"🏆 完全制覇！ 最終スコア：{g['score']}")
-        st.balloons()
-        st.button("もう一度プレイ", type="primary", on_click=start_game)
-    elif g["game_over"]:
-        st.error(f"冒険失敗…… スコア：{g['score']}")
-        st.button("再挑戦", type="primary", on_click=start_game)
-
-st.divider()
-st.subheader("冒険ログ")
-for entry in reversed(g["log"]):
-    st.write("• " + entry)
-
+with st.expander("冒険ログ", expanded=True):
+    for entry in reversed(g["log"]):
+        st.write("• " + entry)
 st.caption("月影の遺跡 · シングルプレイ / ランダム生成マップ / 5層キャンペーン")
