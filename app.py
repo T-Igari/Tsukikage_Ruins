@@ -21,9 +21,10 @@ CRYSTALS_PER_STAGE = 3
 MAX_HP = 26
 STAGE_NAMES = ["忘れられた回廊", "蒼月の水路", "影の獣道", "星詠みの祭壇", "月蝕の深殿"]
 RELICS = {
-    "月守りの護符": {"description": "最大HPが4増加し、取得時にHPを4回復。", "kind": "vitality"},
-    "狩人の紋章": {"description": "通常攻撃と強攻撃のダメージが2増加。", "kind": "power"},
-    "星詠みの雫": {"description": "回復薬の回復量が5増加。", "kind": "healing"},
+    "月守りの護符": {"description": "最大HPが5増加し、取得時にHPを5回復。", "kind": "vitality", "icon": "🛡️"},
+    "狩人の紋章": {"description": "攻撃力が増加。1個目は+2、2個目以降は各+1。", "kind": "power", "icon": "⚔️"},
+    "星詠みの雫": {"description": "回復薬の回復量が5増加。", "kind": "healing", "icon": "💧"},
+    "月影の共鳴石": {"description": "月光の結晶を拾うたびにHPを2回復。", "kind": "resonance", "icon": "💎"},
 }
 MAX_POTIONS = 3
 DIRECTIONS = {"↑": (0, -1), "↓": (0, 1), "←": (-1, 0), "→": (1, 0)}
@@ -147,7 +148,9 @@ def start_game():
 
 
 def damage_bonus():
-    return 2 * st.session_state.game["relics"].count("狩人の紋章")
+    """The first Hunter emblem grants +2 damage; duplicates grant +1 each."""
+    count = st.session_state.game["relics"].count("狩人の紋章")
+    return 0 if count == 0 else count + 1
 
 
 def choose_relic(name):
@@ -156,8 +159,8 @@ def choose_relic(name):
         return
     g["relics"].append(name)
     if name == "月守りの護符":
-        g["max_hp"] += 4
-        g["hp"] = min(g["max_hp"], g["hp"] + 4)
+        g["max_hp"] += 5
+        g["hp"] = min(g["max_hp"], g["hp"] + 5)
     add_log(f"遺物「{name}」を手に入れた。{RELICS[name]['description']}")
     g["stage"] = g["next_stage"]
     g["stage_data"] = make_stage(g["stage"])
@@ -212,33 +215,71 @@ def enemy_has_line_of_sight(enemy, player, walls):
     return all((x, ey) not in walls for x in range(ex + step, px, step))
 
 
+def enemy_action_for(enemy, player, enemies, walls):
+    """Describe this enemy's next action against a stationary player."""
+    dx, dy = player[0] - enemy["x"], player[1] - enemy["y"]
+    distance = abs(dx) + abs(dy)
+    can_attack = (
+        distance <= enemy["range"]
+        and (dx == 0 or dy == 0)
+        and enemy_has_line_of_sight(enemy, player, walls)
+    )
+    if can_attack:
+        return {"type": "attack", "damage": enemy["atk"]}
+    if distance <= 12:
+        occupied = {
+            (other["x"], other["y"])
+            for other in enemies if other["id"] != enemy["id"]
+        }
+        step = enemy_next_step(enemy, player, occupied, walls)
+        if step:
+            return {"type": "approach", "step": step}
+    return {"type": "wait"}
+
+
+def preview_enemy_actions(game):
+    """Preview enemy actions in their actual turn order without changing the game."""
+    player = tuple(game["player"])
+    walls = game["stage_data"]["walls"]
+    preview_enemies = [dict(enemy) for enemy in game["stage_data"]["enemies"]]
+    plans = []
+    for enemy in preview_enemies:
+        action = enemy_action_for(enemy, player, preview_enemies, walls)
+        plans.append({"id": enemy["id"], "kind": enemy["kind"], **action})
+        if action["type"] == "approach":
+            enemy["x"], enemy["y"] = action["step"]
+    return plans
+
+
 def enemies_turn():
     g = st.session_state.game
     if g["game_over"] or g["won"] or g.get("awaiting_relic"):
         return
     player = tuple(g["player"])
-    px, py = player
-    for e in list(g["stage_data"]["enemies"]):
-        if e not in g["stage_data"]["enemies"]:
+    walls = g["stage_data"]["walls"]
+    enemies = g["stage_data"]["enemies"]
+    for enemy in list(enemies):
+        if enemy not in enemies:
             continue
-        dx, dy = px - e["x"], py - e["y"]
-        distance = abs(dx) + abs(dy)
-        can_attack = (
-            distance <= e["range"]
-            and (dx == 0 or dy == 0)
-            and enemy_has_line_of_sight(e, player, g["stage_data"]["walls"])
-        )
-        if can_attack:
-            damage = e["atk"]
-            if g["guard"]:
-                damage = max(1, (damage + 1) // 2)
+        action = enemy_action_for(enemy, player, enemies, walls)
+        if action["type"] == "attack":
+            raw_damage = action["damage"]
+            damage = max(1, (raw_damage + 1) // 2) if g["guard"] else raw_damage
             g["hp"] -= damage
-            add_log(f"{e['kind']}の攻撃！ {damage}ダメージを受けた。")
-        elif distance <= 12:
-            occupied = {(o["x"], o["y"]) for o in g["stage_data"]["enemies"] if o["id"] != e["id"]}
-            step = enemy_next_step(e, player, occupied, g["stage_data"]["walls"])
-            if step:
-                e["x"], e["y"] = step
+            add_log(f"{enemy['kind']}の攻撃！ {damage}ダメージを受けた。")
+            if g["guard"] and enemy in enemies:
+                # A timely guard now has a small offensive payoff instead of only delaying defeat.
+                enemy["hp"] -= 1
+                add_log(f"防御で{enemy['kind']}に1ダメージを返した。")
+                if enemy["hp"] <= 0:
+                    add_log(f"反撃で{enemy['kind']}を倒した。")
+                    g["score"] += enemy["score"]
+                    g["kills"] += 1
+                    enemies.remove(enemy)
+            if g["hp"] <= 0:
+                break
+        elif action["type"] == "approach":
+            enemy["x"], enemy["y"] = action["step"]
     g["guard"] = False
     if g["hp"] <= 0:
         g["hp"] = 0
@@ -271,7 +312,13 @@ def try_move(dx, dy):
         g["stage_data"]["crystals"].remove((nx, ny))
         g["collected"] += 1
         g["score"] += 25
-        add_log("月光の結晶を回収！ +25点")
+        resonance = 2 * g["relics"].count("月影の共鳴石")
+        healed = min(resonance, g["max_hp"] - g["hp"])
+        g["hp"] += healed
+        if healed:
+            add_log(f"月光の結晶を回収！ +25点 / HPが{healed}回復")
+        else:
+            add_log("月光の結晶を回収！ +25点")
     if (nx, ny) == g["stage_data"]["exit"]:
         if g["stage_data"]["crystals"]:
             add_log(f"出口は封印されている。残り結晶：{len(g['stage_data']['crystals'])}")
@@ -312,7 +359,7 @@ def guard():
     if g["game_over"] or g["won"] or g.get("awaiting_relic"):
         return
     g["guard"] = True
-    add_log("身構えた。次の敵の攻撃を軽減する。")
+    add_log("反撃の構え！ このターンの被ダメージを半減し、攻撃してきた敵に1ダメージ返す。")
     finish_turn()
 
 
@@ -362,6 +409,7 @@ def render_map_png(game):
     board = Image.new("RGBA", (WIDTH * cell + pad * 2, HEIGHT * cell + pad * 2), (16, 24, 39, 255))
     draw = ImageDraw.Draw(board, "RGBA")
     enemies = {(e["x"], e["y"]): e for e in data["enemies"]}
+    intents = {p["id"]: p for p in preview_enemy_actions(game)}
 
     for y in range(HEIGHT):
         for x in range(WIDTH):
@@ -383,6 +431,23 @@ def render_map_png(game):
                     "魔導球": "magic_orb",
                 }.get(enemy["kind"], "slime")
                 board.alpha_composite(assets[sprite_name], (x0, y0))
+                intent = intents.get(enemy["id"], {"type": "wait"})
+                if intent["type"] == "attack":
+                    # Red warning badge: this enemy can hit if the player stays put.
+                    draw.ellipse((x0 + 43, y0 + 3, x0 + 61, y0 + 21), fill=(190, 42, 58, 245), outline=(255, 226, 225, 255), width=1)
+                    draw.text((x0 + 49, y0 + 4), "!", fill=(255, 255, 255, 255))
+                elif intent["type"] == "approach":
+                    # Blue arrow indicates the enemy's next step.
+                    sx, sy = intent["step"]
+                    cx, cy = x0 + 32, y0 + 34
+                    ex = cx + (sx - x) * 18
+                    ey = cy + (sy - y) * 18
+                    draw.line((cx, cy, ex, ey), fill=(92, 214, 255, 245), width=4)
+                    if sx > x: tri = [(ex + 5, ey), (ex - 5, ey - 5), (ex - 5, ey + 5)]
+                    elif sx < x: tri = [(ex - 5, ey), (ex + 5, ey - 5), (ex + 5, ey + 5)]
+                    elif sy > y: tri = [(ex, ey + 5), (ex - 5, ey - 5), (ex + 5, ey - 5)]
+                    else: tri = [(ex, ey - 5), (ex - 5, ey + 5), (ex + 5, ey + 5)]
+                    draw.polygon(tri, fill=(92, 214, 255, 245))
                 ratio = max(0, enemy["hp"]) / max(1, enemy["max_hp"])
                 draw.rounded_rectangle((x0 + 10, y0 + 55, x0 + 54, y0 + 60), radius=2, fill=(25, 31, 44, 230))
                 draw.rounded_rectangle((x0 + 10, y0 + 55, x0 + 10 + int(44 * ratio), y0 + 60), radius=2, fill=(255, 105, 116, 255))
@@ -423,7 +488,7 @@ if "player" not in g:
     g["player"] = (0, 0)
 
 st.title("🌙 月影の遺跡")
-st.caption("ターン制ローグライト・アドベンチャー · 結晶を集め、遺物を選びながら5層を踏破しよう · ver.1.6")
+st.caption("ターン制ローグライト・アドベンチャー · 敵の予告を読み、遺物を選びながら5層を踏破しよう · ver.1.7")
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("階層", f"{g['stage']} / {STAGES}")
 m2.metric("HP", f"{g['hp']} / {g['max_hp']}")
@@ -444,12 +509,13 @@ with st.sidebar:
     st.markdown(
         "- 移動：隣のマスへ進む。敵のいるマスへ進むと通常攻撃\n"
         "- **攻撃**：隣接する敵1体に強攻撃（HPが少ない敵を優先）\n"
-        "- **防御**：このターンに受ける敵の攻撃を半減\n"
-        "- **回復**：回復薬を1個使い、HPを最大10回復（敵も行動）\n"
+        "- **防御**：このターンの被ダメージを半減し、攻撃してきた敵に1ダメージ返す\n"
+        "- **回復**：回復薬を1個使い、HPを最大10回復（星詠みの雫で増加 / 敵も行動）\n"
         "- **結晶**：3個すべて集めると出口が開く\n"
         "- **階層突破**：次の階層へ進むとHPが5回復し、回復薬を1個補充\n"
         "- 全5層を突破するとクリア。壁越しに敵の遠距離攻撃は届かない\n"
-        "- **遺物**：各階層突破時に3種類から1つ選び、冒険中ずっと効果が続く"
+        "- **遺物**：各階層突破時に4種類から1つ選び、冒険中ずっと効果が続く\n"
+        "- **行動予告**：赤い「!」は現在位置に留まると攻撃される目安、青い矢印は敵の接近方向"
     )
     st.button("🔄 新しい冒険", use_container_width=True, on_click=start_game)
 
@@ -458,24 +524,40 @@ with left:
     st.subheader("遺跡マップ")
     data = g["stage_data"]
     st.image(render_map_png(g), use_container_width=True)
-    st.caption("🧑‍🚀 冒険者　💎 結晶　🚪 出口　🧱 壁　敵の体力は赤いバーで表示")
+    st.caption("🧑‍🚀 冒険者　💎 結晶　🚪 出口　🧱 壁　敵HPは赤いバー / 赤い ! は攻撃予告 / 青い矢印は接近予告")
 
 with right:
+    active = not (g["game_over"] or g["won"] or g.get("awaiting_relic"))
     if g.get("awaiting_relic"):
         st.subheader("✨ 遺物を選択")
         st.write("遺跡の奥で古代の遺物を発見した。次の階層へ進む前に、1つ選ぼう。")
         for relic_name, relic in RELICS.items():
             owned = g["relics"].count(relic_name)
             st.button(
-                f"◇ {relic_name}" + (f"（所持 {owned}）" if owned else ""),
+                f"{relic['icon']} {relic_name}" + (f"（所持 {owned}）" if owned else ""),
                 key=f"relic_{relic_name}", use_container_width=True,
                 help=relic["description"], on_click=choose_relic, args=(relic_name,)
             )
             st.caption(relic["description"])
         st.info("遺物を選ぶまで敵は行動せず、ターンも進みません。")
     st.subheader("行動")
+    if active:
+        plans = preview_enemy_actions(g)
+        attacking = [p for p in plans if p["type"] == "attack"]
+        incoming = sum(p["damage"] for p in attacking)
+        with st.expander(
+            f"敵の行動予告（攻撃 {len(attacking)}体 / 想定ダメージ {incoming}）",
+            expanded=bool(attacking),
+        ):
+            st.caption("現在の位置に留まった場合の予測です。移動すると敵の行動も変わります。")
+            for plan in plans:
+                if plan["type"] == "attack":
+                    st.write(f"⚠️ **{plan['kind']}**：攻撃予告（{plan['damage']}ダメージ）")
+                elif plan["type"] == "approach":
+                    st.write(f"↗ **{plan['kind']}**：接近（次の位置 {plan['step'][0] + 1}, {plan['step'][1] + 1}）")
+                else:
+                    st.write(f"· **{plan['kind']}**：待機")
     st.caption("行動を選ぶと敵も行動し、ターンが進みます。")
-    active = not (g["game_over"] or g["won"] or g.get("awaiting_relic"))
     with st.container(key="direction_controls"):
         d1, d2, d3, d4 = st.columns(4, gap="small")
         for col, label, delta in [
@@ -512,4 +594,4 @@ elif g["game_over"]:
 with st.expander("冒険ログ", expanded=False):
     for entry in reversed(g["log"]):
         st.write("• " + entry)
-st.caption("月影の遺跡 · シングルプレイ / ランダム生成マップ / 遺物収集型5層キャンペーン · ver.1.6")
+st.caption("月影の遺跡 · シングルプレイ / ランダム生成マップ / 敵行動予告 / 遺物収集型5層キャンペーン · ver.1.7")
