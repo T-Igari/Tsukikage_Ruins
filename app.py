@@ -400,9 +400,38 @@ def load_assets():
     return assets
 
 
-def render_map_png(game):
-    """Compose the current dungeon map from PNG sprites with Pillow."""
-    assets = load_assets()
+def draw_attack_indicator(draw, x0, y0):
+    """Draw a high-contrast, large warning badge in the enemy cell."""
+    box = (x0 + 37, y0 + 2, x0 + 62, y0 + 27)
+    draw.ellipse((box[0] - 1, box[1] - 1, box[2] + 1, box[3] + 1), fill=(8, 12, 25, 255))
+    draw.ellipse(box, fill=(198, 32, 53, 255), outline=(255, 255, 255, 255), width=2)
+    # Draw the exclamation mark geometrically so it remains legible at small sizes.
+    draw.rounded_rectangle((x0 + 48, y0 + 7, x0 + 52, y0 + 17), radius=2, fill=(255, 255, 255, 255))
+    draw.ellipse((x0 + 48, y0 + 20, x0 + 52, y0 + 24), fill=(255, 255, 255, 255))
+
+
+def draw_approach_indicator(draw, x0, y0, x, y, step):
+    """Draw a directional arrow on an opaque badge, not directly on sprite art."""
+    cx, cy = x0 + 15, y0 + 15
+    dx = 0 if step[0] == x else (1 if step[0] > x else -1)
+    dy = 0 if step[1] == y else (1 if step[1] > y else -1)
+    draw.ellipse((x0 + 2, y0 + 2, x0 + 28, y0 + 28), fill=(7, 18, 39, 248), outline=(255, 255, 255, 255), width=2)
+    draw.ellipse((x0 + 4, y0 + 4, x0 + 26, y0 + 26), outline=(45, 205, 255, 255), width=2)
+    tail = (cx - dx * 5, cy - dy * 5)
+    tip = (cx + dx * 8, cy + dy * 8)
+    # White under-stroke gives the cyan arrow a stable outline on every sprite.
+    draw.line((tail, tip), fill=(255, 255, 255, 255), width=8)
+    draw.line((tail, tip), fill=(53, 220, 255, 255), width=4)
+    perp = (-dy, dx)
+    base = (tip[0] - dx * 7, tip[1] - dy * 7)
+    p1 = (base[0] + perp[0] * 5, base[1] + perp[1] * 5)
+    p2 = (base[0] - perp[0] * 5, base[1] - perp[1] * 5)
+    draw.polygon((tip, p1, p2), fill=(53, 220, 255, 255), outline=(255, 255, 255, 255))
+
+
+def render_map_png(game, assets=None):
+    """Compose a layered dungeon map from PNG sprites with legible tactical overlays."""
+    assets = assets or load_assets()
     data = game["stage_data"]
     px, py = game["player"]
     cell, pad = 64, 12
@@ -410,6 +439,7 @@ def render_map_png(game):
     draw = ImageDraw.Draw(board, "RGBA")
     enemies = {(e["x"], e["y"]): e for e in data["enemies"]}
     intents = {p["id"]: p for p in preview_enemy_actions(game)}
+    crystal_badge = assets["crystal"].resize((22, 22), Image.Resampling.LANCZOS)
 
     for y in range(HEIGHT):
         for x in range(WIDTH):
@@ -418,47 +448,57 @@ def render_map_png(game):
             board.alpha_composite(assets["floor"], (x0, y0))
             if pos in data["walls"]:
                 board.alpha_composite(assets["wall"], (x0, y0))
-            elif pos in data["crystals"]:
-                board.alpha_composite(assets["crystal"], (x0, y0))
-            elif pos == data["exit"]:
-                sprite = assets["chest"] if data["crystals"] else assets["door"]
-                board.alpha_composite(sprite, (x0, y0))
-            elif pos in enemies:
-                enemy = enemies[pos]
-                sprite_name = {
-                    "スライム": "slime",
-                    "影狼": "shadow_wolf",
-                    "魔導球": "magic_orb",
-                }.get(enemy["kind"], "slime")
-                board.alpha_composite(assets[sprite_name], (x0, y0))
-                intent = intents.get(enemy["id"], {"type": "wait"})
-                if intent["type"] == "attack":
-                    # Red warning badge: this enemy can hit if the player stays put.
-                    draw.ellipse((x0 + 43, y0 + 3, x0 + 61, y0 + 21), fill=(190, 42, 58, 245), outline=(255, 226, 225, 255), width=1)
-                    draw.text((x0 + 49, y0 + 4), "!", fill=(255, 255, 255, 255))
-                elif intent["type"] == "approach":
-                    # Blue arrow indicates the enemy's next step.
-                    sx, sy = intent["step"]
-                    cx, cy = x0 + 32, y0 + 34
-                    ex = cx + (sx - x) * 18
-                    ey = cy + (sy - y) * 18
-                    draw.line((cx, cy, ex, ey), fill=(92, 214, 255, 245), width=4)
-                    if sx > x: tri = [(ex + 5, ey), (ex - 5, ey - 5), (ex - 5, ey + 5)]
-                    elif sx < x: tri = [(ex - 5, ey), (ex + 5, ey - 5), (ex + 5, ey + 5)]
-                    elif sy > y: tri = [(ex, ey + 5), (ex - 5, ey - 5), (ex + 5, ey - 5)]
-                    else: tri = [(ex, ey - 5), (ex - 5, ey + 5), (ex + 5, ey + 5)]
-                    draw.polygon(tri, fill=(92, 214, 255, 245))
-                ratio = max(0, enemy["hp"]) / max(1, enemy["max_hp"])
-                draw.rounded_rectangle((x0 + 10, y0 + 55, x0 + 54, y0 + 60), radius=2, fill=(25, 31, 44, 230))
-                draw.rounded_rectangle((x0 + 10, y0 + 55, x0 + 10 + int(44 * ratio), y0 + 60), radius=2, fill=(255, 105, 116, 255))
+                # A distinct inset frame makes impassable tiles easier to scan.
+                draw.rounded_rectangle((x0 + 2, y0 + 2, x0 + 61, y0 + 61), radius=7,
+                                       outline=(177, 157, 213, 185), width=2)
+            else:
+                # Draw map objects in layers: a crystal must never hide an enemy.
+                if pos in data["crystals"]:
+                    board.alpha_composite(assets["crystal"], (x0, y0))
+                if pos == data["exit"]:
+                    sprite = assets["chest"] if data["crystals"] else assets["door"]
+                    board.alpha_composite(sprite, (x0, y0))
 
-            # Fine cell separators improve readability without drawing SVG/HTML.
-            draw.rounded_rectangle((x0 + 1, y0 + 1, x0 + 62, y0 + 62), radius=7, outline=(120, 145, 180, 95), width=1)
+                enemy = enemies.get(pos)
+                if enemy:
+                    sprite_name = {
+                        "スライム": "slime",
+                        "影狼": "shadow_wolf",
+                        "魔導球": "magic_orb",
+                    }.get(enemy["kind"], "slime")
+                    board.alpha_composite(assets[sprite_name], (x0, y0))
+                    intent = intents.get(enemy["id"], {"type": "wait"})
+                    if intent["type"] == "attack":
+                        draw_attack_indicator(draw, x0, y0)
+                    elif intent["type"] == "approach":
+                        draw_approach_indicator(draw, x0, y0, x, y, intent["step"])
 
-    # Draw the player last so the current position is always clearly visible.
+                    # A small crystal marker remains visible when an enemy stands on it.
+                    if pos in data["crystals"]:
+                        draw.ellipse((x0 + 1, y0 + 31, x0 + 28, y0 + 58),
+                                     fill=(8, 15, 31, 245), outline=(255, 223, 128, 255), width=2)
+                        board.alpha_composite(crystal_badge, (x0 + 3, y0 + 33))
+
+                    ratio = max(0, enemy["hp"]) / max(1, enemy["max_hp"])
+                    # Thicker, outlined health bars remain visible when the map is scaled down.
+                    draw.rounded_rectangle((x0 + 6, y0 + 55, x0 + 58, y0 + 62), radius=3,
+                                           fill=(5, 8, 18, 255), outline=(235, 235, 255, 230), width=1)
+                    fill_right = x0 + 7 + int(50 * ratio)
+                    if fill_right > x0 + 7:
+                        draw.rounded_rectangle((x0 + 7, y0 + 56, fill_right, y0 + 61), radius=2,
+                                               fill=(255, 91, 111, 255))
+
+            # Cell separators are slightly brighter to keep the 9x9 grid distinct on phones.
+            draw.rounded_rectangle((x0 + 1, y0 + 1, x0 + 62, y0 + 62), radius=7,
+                                   outline=(143, 165, 205, 135), width=1)
+
+    # Draw the player last so the current position is always clear and unobscured.
     px0, py0 = pad + px * cell, pad + py * cell
     board.alpha_composite(assets["player"], (px0, py0))
-    draw.rounded_rectangle((px0 + 2, py0 + 2, px0 + 61, py0 + 61), radius=8, outline=(190, 166, 255, 230), width=3)
+    draw.rounded_rectangle((px0 + 1, py0 + 1, px0 + 62, py0 + 62), radius=9,
+                           outline=(10, 12, 28, 255), width=5)
+    draw.rounded_rectangle((px0 + 2, py0 + 2, px0 + 61, py0 + 61), radius=8,
+                           outline=(210, 185, 255, 255), width=3)
     return board.convert("RGB")
 
 
@@ -470,13 +510,18 @@ st.markdown("""
 div[data-testid="stMetric"] {background: rgba(120,135,165,.08); padding: .65rem .8rem; border-radius: .8rem;}
 div[data-testid="stButton"] button {min-height: 2.8rem; border-radius: .7rem; font-weight: 600;}
 div[data-testid="stImage"] img {border-radius: 14px;}
+.st-key-info_panel [role="radiogroup"] {display:flex; gap:.25rem; padding:.25rem; border-radius:.8rem; background:rgba(120,135,165,.12);}
+.st-key-info_panel [role="radiogroup"] label {border:1px solid rgba(130,145,175,.28); border-radius:.65rem; padding:.35rem .55rem; background:rgba(255,255,255,.35);}
+.st-key-info_panel [role="radiogroup"] label:has(input:checked) {border-color:rgba(116,139,205,.9); background:rgba(105,126,190,.2); font-weight:700;}
 @media (max-width: 640px) {
  .block-container {padding-left: .8rem; padding-right: .8rem; padding-top: .8rem;}
  div[data-testid="stMetric"] {padding: .45rem .55rem;}
  div[data-testid="stButton"] button {min-height: 2.65rem; padding: .35rem .25rem;}
  h1 {font-size: 1.8rem !important;} h2 {font-size: 1.35rem !important;}
- .st-key-direction_controls [data-testid="stHorizontalBlock"] {flex-wrap: nowrap !important; gap: .3rem !important;}
+ .st-key-direction_controls [data-testid="stHorizontalBlock"] {flex-wrap: nowrap !important; gap: .35rem !important;}
  .st-key-direction_controls [data-testid="column"] {min-width: 0 !important; flex: 1 1 0 !important;}
+ .st-key-info_panel [role="radiogroup"] {gap: .2rem !important; flex-wrap: nowrap !important;}
+ .st-key-info_panel label {font-size: .82rem !important; padding:.3rem .4rem !important;}
 }
 </style>
 """, unsafe_allow_html=True)
@@ -488,7 +533,7 @@ if "player" not in g:
     g["player"] = (0, 0)
 
 st.title("🌙 月影の遺跡")
-st.caption("ターン制ローグライト・アドベンチャー · 敵の予告を読み、遺物を選びながら5層を踏破しよう · ver.1.7")
+st.caption("ターン制ローグライト・アドベンチャー · 敵の予告を読み、遺物を選びながら5層を踏破しよう · ver.1.8")
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("階層", f"{g['stage']} / {STAGES}")
 m2.metric("HP", f"{g['hp']} / {g['max_hp']}")
@@ -524,7 +569,8 @@ with left:
     st.subheader("遺跡マップ")
     data = g["stage_data"]
     st.image(render_map_png(g), use_container_width=True)
-    st.caption("🧑‍🚀 冒険者　💎 結晶　🚪 出口　🧱 壁　敵HPは赤いバー / 赤い ! は攻撃予告 / 青い矢印は接近予告")
+    st.caption("冒険者：紫枠　結晶：青い結晶　出口：宝箱（封印）/扉（解放）　壁：紫の内枠")
+    st.caption("敵HP：赤いバー　赤い丸の !：攻撃予告　青い丸の矢印：接近予告　敵の下に結晶バッジがあれば同じマスに結晶があります")
 
 with right:
     active = not (g["game_over"] or g["won"] or g.get("awaiting_relic"))
@@ -541,32 +587,53 @@ with right:
             st.caption(relic["description"])
         st.info("遺物を選ぶまで敵は行動せず、ターンも進みません。")
     st.subheader("行動")
-    if active:
-        plans = preview_enemy_actions(g)
-        attacking = [p for p in plans if p["type"] == "attack"]
-        incoming = sum(p["damage"] for p in attacking)
-        with st.expander(
-            f"敵の行動予告（攻撃 {len(attacking)}体 / 想定ダメージ {incoming}）",
-            expanded=bool(attacking),
-        ):
-            st.caption("現在の位置に留まった場合の予測です。移動すると敵の行動も変わります。")
-            for plan in plans:
-                if plan["type"] == "attack":
-                    st.write(f"⚠️ **{plan['kind']}**：攻撃予告（{plan['damage']}ダメージ）")
-                elif plan["type"] == "approach":
-                    st.write(f"↗ **{plan['kind']}**：接近（次の位置 {plan['step'][0] + 1}, {plan['step'][1] + 1}）")
-                else:
-                    st.write(f"· **{plan['kind']}**：待機")
+    plans = preview_enemy_actions(g) if active else []
+    attacking = [p for p in plans if p["type"] == "attack"]
+    incoming = sum(p["damage"] for p in attacking)
+    # A keyed horizontal selector behaves like a sliding tab strip and survives turn reruns.
+    panel = st.radio(
+        "情報パネル", ["行動予告", "敵の状態", "冒険ログ"],
+        horizontal=True, key="info_panel", label_visibility="collapsed",
+    )
+    if panel == "行動予告":
+        st.markdown(f"**攻撃予告：{len(attacking)}体 / 想定ダメージ：{incoming}**")
+        st.caption("現在の位置に留まった場合の予測です。移動すると敵の行動も変わります。")
+        if not active:
+            st.caption("現在は行動できません。")
+        elif not plans:
+            st.caption("現在、行動する敵はいません。")
+        for plan in plans:
+            if plan["type"] == "attack":
+                st.write(f"🔴 **{plan['kind']}**：攻撃（{plan['damage']}ダメージ）")
+            elif plan["type"] == "approach":
+                st.write(f"🔵 **{plan['kind']}**：接近（次の位置 {plan['step'][0] + 1}, {plan['step'][1] + 1}）")
+            else:
+                st.write(f"· **{plan['kind']}**：待機")
+    elif panel == "敵の状態":
+        if data["enemies"]:
+            for enemy in data["enemies"]:
+                st.write(f"{enemy['glyph']} **{enemy['kind']}**　HP {enemy['hp']}/{enemy['max_hp']}")
+                st.progress(enemy["hp"] / enemy["max_hp"])
+        else:
+            st.success("この階層の敵は全滅した！")
+    else:
+        for entry in reversed(g["log"]):
+            st.write("• " + entry)
+
     st.caption("行動を選ぶと敵も行動し、ターンが進みます。")
     with st.container(key="direction_controls"):
-        d1, d2, d3, d4 = st.columns(4, gap="small")
-        for col, label, delta in [
-            (d1, "⬆️", (0, -1)), (d2, "⬅️", (-1, 0)),
-            (d3, "⬇️", (0, 1)), (d4, "➡️", (1, 0))
-        ]:
-            with col:
-                st.button(label, key=f"move_{label}", use_container_width=True,
-                          disabled=not active, on_click=try_move, args=delta)
+        # Familiar four-way D-pad: up, left/right, down, with an empty center.
+        top = st.columns(3, gap="small")
+        top[1].button("⬆️", key="move_up", use_container_width=True,
+                      disabled=not active, on_click=try_move, args=(0, -1))
+        middle = st.columns(3, gap="small")
+        middle[0].button("⬅️", key="move_left", use_container_width=True,
+                         disabled=not active, on_click=try_move, args=(-1, 0))
+        middle[2].button("➡️", key="move_right", use_container_width=True,
+                         disabled=not active, on_click=try_move, args=(1, 0))
+        bottom = st.columns(3, gap="small")
+        bottom[1].button("⬇️", key="move_down", use_container_width=True,
+                         disabled=not active, on_click=try_move, args=(0, 1))
     st.divider()
     a1, a2, a3 = st.columns(3, gap="small")
     with a1:
@@ -575,13 +642,6 @@ with right:
         st.button("🛡️ 防御", use_container_width=True, disabled=not active, on_click=guard)
     with a3:
         st.button("🧪 回復", use_container_width=True, disabled=not active, on_click=use_potion)
-    with st.expander(f"敵の状態（{len(data['enemies'])}体）", expanded=False):
-        if data["enemies"]:
-            for e in data["enemies"]:
-                st.write(f"{e['glyph']} **{e['kind']}**　HP {e['hp']}/{e['max_hp']}")
-                st.progress(e["hp"] / e["max_hp"])
-        else:
-            st.success("この階層の敵は全滅した！")
 
 if g["won"]:
     st.success(f"🏆 完全制覇！ 最終スコア：{g['score']}")
@@ -591,7 +651,4 @@ elif g["game_over"]:
     st.error(f"冒険失敗…… スコア：{g['score']}")
     st.button("再挑戦", type="primary", on_click=start_game)
 
-with st.expander("冒険ログ", expanded=False):
-    for entry in reversed(g["log"]):
-        st.write("• " + entry)
-st.caption("月影の遺跡 · シングルプレイ / ランダム生成マップ / 敵行動予告 / 遺物収集型5層キャンペーン · ver.1.7")
+st.caption("月影の遺跡 · シングルプレイ / ランダム生成マップ / 敵行動予告 / 遺物収集型5層キャンペーン · ver.1.8")
