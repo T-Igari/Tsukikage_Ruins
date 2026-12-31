@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import random
+import math
 from collections import deque
 from pathlib import Path
 from PIL import Image, ImageDraw
@@ -411,22 +412,49 @@ def draw_attack_indicator(draw, x0, y0):
 
 
 def draw_approach_indicator(draw, x0, y0, x, y, step):
-    """Draw a directional arrow on an opaque badge, not directly on sprite art."""
-    cx, cy = x0 + 15, y0 + 15
-    dx = 0 if step[0] == x else (1 if step[0] > x else -1)
-    dy = 0 if step[1] == y else (1 if step[1] > y else -1)
-    draw.ellipse((x0 + 2, y0 + 2, x0 + 28, y0 + 28), fill=(7, 18, 39, 248), outline=(255, 255, 255, 255), width=2)
-    draw.ellipse((x0 + 4, y0 + 4, x0 + 26, y0 + 26), outline=(45, 205, 255, 255), width=2)
-    tail = (cx - dx * 5, cy - dy * 5)
-    tip = (cx + dx * 8, cy + dy * 8)
-    # White under-stroke gives the cyan arrow a stable outline on every sprite.
-    draw.line((tail, tip), fill=(255, 255, 255, 255), width=8)
-    draw.line((tail, tip), fill=(53, 220, 255, 255), width=4)
-    perp = (-dy, dx)
-    base = (tip[0] - dx * 7, tip[1] - dy * 7)
-    p1 = (base[0] + perp[0] * 5, base[1] + perp[1] * 5)
-    p2 = (base[0] - perp[0] * 5, base[1] - perp[1] * 5)
-    draw.polygon((tip, p1, p2), fill=(53, 220, 255, 255), outline=(255, 255, 255, 255))
+    """Draw a large, unmistakable gold direction arrow on a dark badge.
+
+    The old thin cyan line/triangle became a tiny glyph after the 600px map
+    was scaled to the page.  This uses a filled arrow silhouette, a dark
+    outline, and a contrasting badge so direction remains legible at phone size.
+    """
+    raw_dx = 0 if step[0] == x else (1 if step[0] > x else -1)
+    raw_dy = 0 if step[1] == y else (1 if step[1] > y else -1)
+    length = math.hypot(raw_dx, raw_dy)
+    if length == 0:
+        return
+    dx, dy = raw_dx / length, raw_dy / length
+    perp_x, perp_y = -dy, dx
+
+    # 32px badge: large enough to survive map scaling, but small enough to
+    # leave more of each enemy's face visible. It stays clear of the red badge.
+    cx, cy = x0 + 17, y0 + 17
+    draw.ellipse((x0 + 1, y0 + 1, x0 + 33, y0 + 33),
+                 fill=(3, 8, 22, 255), outline=(255, 255, 255, 255), width=2)
+    draw.ellipse((x0 + 3, y0 + 3, x0 + 31, y0 + 31),
+                 fill=(7, 22, 43, 255), outline=(255, 190, 55, 255), width=3)
+
+    # A single seven-point arrow polygon is easier to read than a thin shaft
+    # and a separate small triangle. Coordinates are scaled for all directions.
+    tip = (cx + dx * 11, cy + dy * 11)
+    tail = (cx - dx * 10, cy - dy * 10)
+    head_base = (tip[0] - dx * 7, tip[1] - dy * 7)
+    points = [
+        (tail[0] + perp_x * 3.5, tail[1] + perp_y * 3.5),
+        (head_base[0] + perp_x * 3.5, head_base[1] + perp_y * 3.5),
+        (head_base[0] + perp_x * 7.5, head_base[1] + perp_y * 7.5),
+        tip,
+        (head_base[0] - perp_x * 7.5, head_base[1] - perp_y * 7.5),
+        (head_base[0] - perp_x * 3.5, head_base[1] - perp_y * 3.5),
+        (tail[0] - perp_x * 3.5, tail[1] - perp_y * 3.5),
+    ]
+    closed = points + [points[0]]
+    draw.line(closed, fill=(0, 0, 0, 255), width=9, joint="curve")
+    draw.polygon(points, fill=(255, 224, 75, 255), outline=(255, 255, 245, 255), width=2)
+    # A short dark center seam adds definition without fragmenting the arrow.
+    seam_start = (cx - dx * 7, cy - dy * 7)
+    seam_end = (cx + dx * 3, cy + dy * 3)
+    draw.line((seam_start, seam_end), fill=(125, 75, 15, 255), width=1)
 
 
 def render_map_png(game, assets=None):
@@ -533,7 +561,7 @@ if "player" not in g:
     g["player"] = (0, 0)
 
 st.title("🌙 月影の遺跡")
-st.caption("ターン制ローグライト・アドベンチャー · 敵の予告を読み、遺物を選びながら5層を踏破しよう · ver.1.8")
+st.caption("ターン制ローグライト・アドベンチャー · 敵の予告を読み、遺物を選びながら5層を踏破しよう · ver.1.9")
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("階層", f"{g['stage']} / {STAGES}")
 m2.metric("HP", f"{g['hp']} / {g['max_hp']}")
@@ -560,7 +588,7 @@ with st.sidebar:
         "- **階層突破**：次の階層へ進むとHPが5回復し、回復薬を1個補充\n"
         "- 全5層を突破するとクリア。壁越しに敵の遠距離攻撃は届かない\n"
         "- **遺物**：各階層突破時に4種類から1つ選び、冒険中ずっと効果が続く\n"
-        "- **行動予告**：赤い「!」は現在位置に留まると攻撃される目安、青い矢印は敵の接近方向"
+        "- **行動予告**：赤い「!」は現在位置に留まると攻撃される目安、金色の矢印は敵の接近方向"
     )
     st.button("🔄 新しい冒険", use_container_width=True, on_click=start_game)
 
@@ -570,7 +598,7 @@ with left:
     data = g["stage_data"]
     st.image(render_map_png(g), use_container_width=True)
     st.caption("冒険者：紫枠　結晶：青い結晶　出口：宝箱（封印）/扉（解放）　壁：紫の内枠")
-    st.caption("敵HP：赤いバー　赤い丸の !：攻撃予告　青い丸の矢印：接近予告　敵の下に結晶バッジがあれば同じマスに結晶があります")
+    st.caption("敵HP：赤いバー　赤い丸の !：攻撃予告　金色の矢印：接近予告　敵の下に結晶バッジがあれば同じマスに結晶があります")
 
 with right:
     active = not (g["game_over"] or g["won"] or g.get("awaiting_relic"))
@@ -651,4 +679,4 @@ elif g["game_over"]:
     st.error(f"冒険失敗…… スコア：{g['score']}")
     st.button("再挑戦", type="primary", on_click=start_game)
 
-st.caption("月影の遺跡 · シングルプレイ / ランダム生成マップ / 敵行動予告 / 遺物収集型5層キャンペーン · ver.1.8")
+st.caption("月影の遺跡 · シングルプレイ / ランダム生成マップ / 敵行動予告 / 遺物収集型5層キャンペーン · ver.1.9")
